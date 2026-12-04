@@ -14,13 +14,36 @@
   });
 
   /* diálogos: cualquier elemento con data-modal="/url" abre su formulario */
-  let modalSubmitted = false;
+  let modalSubmitted = false, modalLeaving = false, modalClean = '', pressedBackdrop = false;
+  /* lo escrito en el diálogo, para saber si cerrarlo perdería algo */
+  function modalState() {
+    const form = $('form', modalBody); if (!form) return '';
+    const parts = [];
+    new FormData(form).forEach((v, k) => { if (k !== 'csrfmiddlewaretoken') parts.push(k + '=' + (v instanceof File ? v.name : v)); });
+    const ai = $('#ai-text', modalBody); if (ai) parts.push('ai=' + ai.value);
+    return parts.join('&');
+  }
+  const modalDirty = () => modal.open && !modalSubmitted && modalState() !== modalClean;
+  /* cerrar sin querer no pierde datos: con cambios sin guardar, primero se pregunta */
+  function closeModal(force) {
+    if (force || !modalDirty()) { modal.close(); return; }
+    let guard = $('.modal-guard', modalBody);
+    if (!guard) {
+      guard = document.createElement('div'); guard.className = 'modal-guard'; guard.setAttribute('role', 'alert');
+      guard.innerHTML = '<span>Hay cambios sin guardar.</span><button type="button" class="btn ghost sm" data-guard-keep>Seguir editando</button><button type="button" class="btn danger sm" data-guard-discard>Descartar</button>';
+      const footer = $('footer', modalBody);
+      footer ? footer.before(guard) : modalBody.append(guard);
+    }
+    $('[data-guard-keep]', guard).focus();
+  }
+  window.closeModal = closeModal;
   function openModal(url) {
     modalSubmitted = false;
     htmx.ajax('GET', url, { target: '#modal-body', swap: 'innerHTML' }).then(() => {
       modal.classList.toggle('wide', !!$('[data-wide]', modalBody));
       if (!modal.open) modal.showModal();
       document.dispatchEvent(new CustomEvent('modal:open', { detail: { url } }));
+      modalClean = modalState();
       const first = $('input:not([type=hidden]):not([type=checkbox]),select,textarea', modalBody);
       if (first && !matchMedia('(max-width:820px)').matches) first.focus();
     });
@@ -29,13 +52,26 @@
   document.addEventListener('click', e => {
     const opener = e.target.closest('[data-modal]');
     if (opener) { e.preventDefault(); e.stopPropagation(); openModal(opener.dataset.modal); return; }
-    if (e.target.closest('[data-close]')) modal.close();
-    if (e.target === modal) modal.close();
+    if (e.target.closest('[data-guard-discard]')) return closeModal(true);
+    const keep = e.target.closest('[data-guard-keep]');
+    if (keep) return keep.closest('.modal-guard').remove();
+    if (e.target.closest('[data-close]')) closeModal();
+    /* el fondo solo cierra si la pulsación empezó en él: soltar fuera al seleccionar texto no cuenta */
+    if (e.target === modal && pressedBackdrop) closeModal();
     const row = e.target.closest('tr[data-href]');
     if (row && !e.target.closest('a,button,input,form')) location.href = row.dataset.href;
   });
   document.body.addEventListener('openModal', e => openModal(e.detail.value));
   modal.addEventListener('submit', () => { modalSubmitted = true; });
+  document.addEventListener('pointerdown', e => { pressedBackdrop = e.target === modal; }, true);
+  /* Escape y el «atrás» del móvil pasan por la misma pregunta */
+  modal.addEventListener('keydown', e => { if (e.key === 'Escape' && modalDirty()) { e.preventDefault(); closeModal(); } });
+  modal.addEventListener('cancel', e => { if (modalDirty()) { e.preventDefault(); closeModal(); } });
+  /* un formulario devuelto con errores sigue sin guardar */
+  document.body.addEventListener('htmx:afterSwap', e => { if (e.detail.target === modalBody) modalSubmitted = false; });
+  /* salir de la página (atrás, recargar, cerrar pestaña) también avisa, salvo que sea el propio guardado */
+  document.body.addEventListener('htmx:beforeOnLoad', e => { const x = e.detail.xhr; if (x && (x.getResponseHeader('HX-Refresh') || x.getResponseHeader('HX-Redirect') || x.getResponseHeader('HX-Location'))) modalLeaving = true; });
+  window.addEventListener('beforeunload', e => { if (!modalLeaving && modalDirty()) { e.preventDefault(); e.returnValue = ''; } });
   /* si se cancela «perder» tras arrastrar, la tarjeta vuelve a su columna */
   modal.addEventListener('close', () => { modalBody.innerHTML = ''; if (!modalSubmitted && $('#board')) reloadBoard(); });
 
@@ -446,7 +482,7 @@
     if (!drag) return;
     const { sheet, dy } = drag; drag = null;
     sheet.style.transition = 'transform .2s'; sheet.style.transform = dy > 110 ? 'translateY(100%)' : '';
-    setTimeout(() => { if (dy > 110) sheet.close(); sheet.style.transform = sheet.style.transition = ''; }, dy > 110 ? 180 : 210);
+    setTimeout(() => { if (dy > 110) sheet.id === 'modal' ? window.closeModal() : sheet.close(); sheet.style.transform = sheet.style.transition = ''; }, dy > 110 ? 180 : 210);
   });
 
   /* abanico de alta del botón flotante */

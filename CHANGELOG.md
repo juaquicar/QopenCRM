@@ -34,6 +34,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 - El servidor MCP responde en `/mcp` sin barra final en lugar de redirigir.
 - El selector de menciones ya no queda recortado por el contenedor.
 - Mensaje claro cuando falta el permiso de aplicación para añadir un buzón de Microsoft 365.
+- Los diálogos con cambios sin guardar preguntan antes de cerrarse (botón, fondo, Escape, «atrás» del móvil o
+  salir de la página); soltar el ratón fuera al seleccionar texto ya no los cierra.
 
 ## 0.1.0 — 2026-11-25
 

@@ -248,6 +248,8 @@ dialog.modal::backdrop{background:rgba(8,9,12,.66); backdrop-filter:blur(3px)}
 .modal .content{padding:4px 20px 16px; overflow-y:auto}
 .modal footer{display:flex; gap:8px; justify-content:flex-end; padding:12px 20px; border-top:1px solid var(--line)}
 .modal footer .left{margin-right:auto}
+.modal-guard{display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 20px; border-top:1px solid var(--line); background:var(--surface2); font-weight:600}
+.modal-guard span{margin-right:auto}
 
 /* ---------- acceso ---------- */
 .auth{min-height:100dvh; display:grid; place-items:center; padding:24px; background:var(--navy); position:relative; overflow:hidden; color:#e8eaf0;
