@@ -241,7 +241,8 @@ def quote_row(quote):
 def product_row(product):
     return {"id": product.pk, "code": product.code, "name": product.name, "family": str(product.family) if product.family_id else None,
             "billing_model": product.billing_model, "unit": product.unit, "price": money(product.price),
-            "price_annual": money(product.price_annual), "status": product.status, "is_addon": product.is_addon}
+            "price_annual": money(product.price_annual), "annual_discount_pct": float(product.annual_discount),
+            "price_changed_at": product.price_changed_at.isoformat() if product.price_changed_at else None, "status": product.status, "is_addon": product.is_addon}
 
 
 # ------------------------------------------------------------------- lectura
@@ -946,7 +947,8 @@ def cancel_subscription(user, args):
 
 PRODUCT_PROPS = {"code": S, "name": S, "description": S, "family": desc(S, "Nombre de la familia; se crea si no existe."),
                  "billing_model": desc(S, "Cobro.", enum=list(BillingModel.values)), "unit": desc(S, "mes, hora, proyecto…"),
-                 "price": desc(N, "Sin precio = a consultar."), "price_annual": N, "status": desc(S, "Estado.", enum=["active", "draft", "retired"])}
+                 "price": desc(N, "Sin precio = a consultar. En recurrentes, al mes."), "price_annual": desc(N, "Se calcula solo: 12 meses menos el descuento."),
+                 "annual_discount_pct": desc(N, "Descuento por pago anual, en %."), "status": desc(S, "Estado.", enum=["active", "draft", "retired"])}
 
 
 def _save_product(product, args):
@@ -954,6 +956,12 @@ def _save_product(product, args):
     for name in ("price", "price_annual"):
         if name in args:
             setattr(product, name, None if args[name] is None else to_decimal(args[name], name))
+    if "annual_discount_pct" in args:
+        product.annual_discount = to_decimal(args["annual_discount_pct"] or 0, "annual_discount_pct")
+    if "price_annual" in args and args["price_annual"] is not None:
+        product.discount_from_annual()  # dan el anual: se guarda y de él sale el descuento
+    else:
+        product.derive_annual()
     if args.get("family"):
         product.family = ProductFamily.objects.filter(name__iexact=args["family"]).first() or ProductFamily.objects.create(name=args["family"])
     product.save()

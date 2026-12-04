@@ -1,5 +1,5 @@
 {% load crm %}
-<article class="deal prio-{{ o.priority }}{% if o.on_hold %} on-hold{% endif %}" data-move="{% url 'opportunity_move' o.pk %}" onclick="if(!event.target.closest('button,a'))location.href='{% url 'opportunity' o.pk %}'">
+<article class="deal prio-{{ o.priority }}{% if o.on_hold %} on-hold{% endif %}{% if o.signal %} sig-{{ o.signal }}{% endif %}"{% if o.signal == "stale" %} title="Sin tocar desde hace {{ o.idle_days }} días"{% endif %} data-move="{% url 'opportunity_move' o.pk %}" onclick="if(!event.target.closest('button,a'))location.href='{% url 'opportunity' o.pk %}'">
   <div><div class="t">{{ o.title }}</div><div class="c truncate">{{ o.company }}</div></div>
   <div class="amounts">
     {% if o.amount_mrr %}<span><b>{{ o.amount_mrr|eur }}</b>/mes</span>{% endif %}

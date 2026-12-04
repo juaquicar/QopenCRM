@@ -5,7 +5,7 @@
     <thead><tr><th>Oportunidad</th><th>Etapa</th><th class="r">MRR</th><th class="r hide-m">Horas</th><th class="r hide-m">Único</th><th>Próxima acción</th><th class="hide-m">Cierre</th><th class="hide-m">Resp.</th></tr></thead>
     <tbody>
     {% for o in opps %}
-      <tr class="click" data-href="{% url 'opportunity' o.pk %}">
+      <tr class="click{% if o.signal %} sig-{{ o.signal }}{% endif %}"{% if o.signal == "stale" %} title="Sin tocar desde hace {{ o.idle_days }} días"{% endif %} data-href="{% url 'opportunity' o.pk %}">
         <td class="c-main"><b>{{ o.title }}</b><div class="muted small truncate">{{ o.company }}</div></td>
         <td class="c-stage"><span class="chip" style="color:{{ o.stage.color }}"><i></i>{{ o.stage }}</span></td>
         <td class="r num c-side">{% if o.amount_mrr %}{{ o.amount_mrr|eur }}<span class="only-m muted small">/mes</span>{% elif o.amount_services or o.amount_one_off %}<span class="only-m">{{ o.amount_services|add:o.amount_one_off|eur }}</span><span class="hide-m">—</span>{% else %}—{% endif %}</td>

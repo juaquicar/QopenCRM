@@ -29,7 +29,7 @@ class OpportunityFilter(df.FilterSet):
     family = df.ModelChoiceFilter(queryset=ProductFamily.objects.all(), field_name="lines__product__family", label="Familia", empty_label="Todas las familias")
     priority = df.ChoiceFilter(choices=Opportunity.Priority.choices, label="Prioridad", empty_label="Cualquier prioridad")
     action = df.ChoiceFilter(method="by_action", label="Próxima acción", empty_label="Cualquier próxima acción",
-                             choices=[("none", "Sin próxima acción"), ("overdue", "Vencida"), ("today", "Hoy"), ("week", "Próximos 7 días")])
+                             choices=[("none", "Sin próxima acción"), ("overdue", "Vencida"), ("today", "Hoy"), ("week", "Próximos 7 días"), ("stale", "Estancadas")])
     close_from = df.DateFilter(field_name="expected_close", lookup_expr="gte", label="Cierre desde")
     close_to = df.DateFilter(field_name="expected_close", lookup_expr="lte", label="Cierre hasta")
     created_from = df.DateFilter(field_name="created_at", lookup_expr="date__gte", label="Creada desde")
@@ -75,6 +75,8 @@ class OpportunityFilter(df.FilterSet):
             return queryset.filter(next_action_at__isnull=True)
         if value == "overdue":
             return queryset.filter(next_action_at__lt=now)
+        if value == "stale":
+            return Opportunity.stale(queryset)
         if value == "today":
             return queryset.filter(next_action_at__gte=start, next_action_at__lt=end)
         return queryset.filter(next_action_at__gte=start, next_action_at__lt=start + timedelta(days=7))

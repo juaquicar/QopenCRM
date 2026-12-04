@@ -34,7 +34,7 @@ from . import forms, history, manual, mentions, reports
 from .exporters import export_zip
 from .filters import CompanyFilter, ContactFilter, OpportunityFilter, TaskFilter
 from .importers import import_csv
-from .models import Activity, Company, Contact, Event, LossReason, Notification, Opportunity, OpportunityLine, Stage, Task
+from .models import STALE_DAYS, Activity, Company, Contact, Event, LossReason, Notification, Opportunity, OpportunityLine, Stage, Task
 
 
 def superuser_required(view):
@@ -77,6 +77,8 @@ def home(request):
         "today": mine.filter(due_at__gte=start, due_at__lt=start + timedelta(days=1)),
         "upcoming": mine.filter(due_at__gte=start + timedelta(days=1), due_at__lt=start + timedelta(days=8)),
         "no_action": (open_opps if user.sees_all else my_opps).filter(next_action_at__isnull=True)[:30],
+        "stale": Opportunity.stale(open_opps if user.sees_all else my_opps).order_by("last_touch")[:30],
+        "stale_days": STALE_DAYS,
         "my_opps_count": my_opps.count(),
         # CEO, Director y Responsable Comercial siguen al equipo entero: cambios de etapa y de leads incluidos
         "recent": scope(Activity.objects.all(), user).select_related("company", "user", "opportunity")[:20 if user.leads_team else 12],
@@ -95,7 +97,7 @@ def pipeline(request):
     # Por defecto cada uno ve lo suyo, sea cual sea su rol; «Todo el equipo» envía assignee vacío.
     if "assignee" not in params:
         params["assignee"] = str(user.pk)
-    base = visible(Opportunity, user).select_related("company", "stage", "owner").prefetch_related(
+    base = Opportunity.with_last_touch(visible(Opportunity, user)).select_related("company", "stage", "owner").prefetch_related(
         Prefetch("tasks", queryset=Task.objects.filter(done_at__isnull=True).order_by("due_at"), to_attr="open_tasks")
     )
     flt = OpportunityFilter(params, queryset=base)
@@ -118,7 +120,7 @@ def pipeline(request):
         held = held.filter(Q(owner_id=params["assignee"]) | Q(assignees=params["assignee"])).distinct()
     context = {"filter": flt, "columns": columns, "opps": opps, "view": view, "active_filters": active, "status": params["status"], "hold": params.get("hold", ""), "ai_enabled": ai.enabled(),
                "terminal_stages": Stage.objects.filter(Q(is_won=True) | Q(is_lost=True)), "now": timezone.now(),
-               "n_hold": held.count()}
+               "n_hold": held.count(), "stale_days": STALE_DAYS}
     template = "crm/_board.html" if request.headers.get("HX-Request") and not request.headers.get("HX-Boosted") else "crm/pipeline.html"
     return render(request, template, context)
 
@@ -245,6 +247,7 @@ def quote_detail(request, pk):
     return render(request, "crm/quote.html", {
         "quote": quote, "opp": quote.opportunity, "can_edit": request.user.can_edit(quote.opportunity),
         "versions": Quote.objects.filter(number=quote.number).select_related("created_by").order_by("-version"),
+        "recurring": services.has_recurring(quote),
     })
 
 
@@ -336,11 +339,13 @@ def quote_send(request, pk):
                 + (f" ({quote.title})" if quote.title else "") + ". Quedo a tu disposición para cualquier duda.\n\nUn saludo,\n"
                 + (request.user.name or "QopenCRM"),
     })
+    if not services.has_recurring(quote):  # sin cuotas no hay nada que elegir
+        del form.fields["attach"]
     if request.method == "POST" and form.is_valid():
         try:
             to = list(dict.fromkeys(address.lower() for address in form.cleaned_data["to"]))
             cc = [address for address in dict.fromkeys([*always_cc, *(a.lower() for a in form.cleaned_data["cc"])]) if address not in to]
-            services.send_quote(quote, request.user, to, cc, form.cleaned_data["subject"], form.cleaned_data["body"])
+            services.send_quote(quote, request.user, to, cc, form.cleaned_data["subject"], form.cleaned_data["body"], form.cleaned_data.get("attach", ""))
         except Exception as exc:  # el servidor de correo puede fallar: se dice, no se da por enviado
             form.add_error(None, f"No se ha podido enviar: {exc}")
         else:
@@ -359,7 +364,13 @@ def quote_pdf(request, pk):
     if not quote.pdf:
         raise Http404
     log_access(request, AccessLog.Action.VIEW, quote)
-    return FileResponse(quote.pdf.open("rb"), content_type="application/pdf", filename=f"Presupuesto {quote.number} v{quote.version}.pdf")
+    # ?periodo=mensual|anual: el mismo presupuesto con las cuotas en ese periodo, hecho al vuelo
+    period = {"mensual": "monthly", "anual": "annual"}.get(request.GET.get("periodo"))
+    if period and services.has_recurring(quote):
+        response = HttpResponse(services.render_quote_pdf(quote, period), content_type="application/pdf")
+        response["Content-Disposition"] = f'inline; filename="{services.quote_filename(quote, period)}"'
+        return response
+    return FileResponse(quote.pdf.open("rb"), content_type="application/pdf", filename=services.quote_filename(quote))
 
 
 @require_POST
@@ -1122,7 +1133,18 @@ def modal_form(request, kind, pk=None):
             initial.setdefault("assignee", user.pk)
             initial.setdefault("due_at", (timezone.localtime() + timedelta(days=1)).replace(hour=9, minute=0))
     form = form_class(request.POST or None, instance=instance, initial=initial, user=user)
-    if request.method == "POST" and form.is_valid():
+    valid = request.method == "POST" and form.is_valid()
+    if valid and kind == "product" and form.stripe_confirmed:
+        # la subida confirmada se publica en Stripe antes de guardar: si Stripe la rechaza, aquí no cambia nada
+        try:
+            replaced = stripe.apply_raise(form.instance, form.stripe_plan, form.stripe_nonce)
+        except stripe.StripeError as err:
+            form.add_error(None, f"Stripe: {err}")
+            form.new_nonce()
+            valid = False
+        else:
+            messages.success(request, f"Subida publicada en Stripe: {len(replaced)} precio{'s' if len(replaced) != 1 else ''} nuevo{'s' if len(replaced) != 1 else ''}; los anteriores quedan archivados.")
+    if valid:
         obj = form.save(commit=False)
         # la línea y el consumo cuelgan de un padre que llega por la URL
         if kind == "line" and not instance:

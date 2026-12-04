@@ -3,12 +3,12 @@
 {% block content %}
 <div class="page-head">
   <div><span class="eyebrow">{{ now|date:"l j \d\e F" }}</span><h1 style="margin-top:8px">Hola, {{ user.first_name }}</h1>
-    <p class="lede">{% if overdue or today %}Tienes {{ overdue|length|add:today.count }} cosa{{ overdue|length|add:today.count|pluralize }} para hoy.{% else %}Nada pendiente para hoy.{% endif %} {{ my_opps_count }} oportunidad{{ my_opps_count|pluralize:"es" }} abierta{{ my_opps_count|pluralize }} a tu cargo.</p></div>
+    <p class="lede">{% if overdue or today %}Tienes {{ overdue|length|add:today.count }} cosa{{ overdue|length|add:today.count|pluralize }} para hoy.{% else %}Nada pendiente para hoy.{% endif %} {{ my_opps_count }} oportunidad{{ my_opps_count|pluralize:"es" }} abierta{{ my_opps_count|pluralize }} a tu cargo.{% if stale %} <b style="color:var(--accent)">{{ stale|length }} estancada{{ stale|length|pluralize }}.</b>{% endif %}</p></div>
   <div class="row hide-m"><button class="btn ghost" data-modal="{% url 'modal_new' 'task' %}">{% icon "plus" %}Tarea</button><button class="btn" data-modal="{% url 'modal_new' 'opportunity' %}">{% icon "plus" %}Oportunidad</button></div>
 </div>
 <div class="tabs only-m" data-tabs>
   <button type="button" class="on" data-tab="agenda">Agenda{% if overdue %}<span class="count">{{ overdue|length }}</span>{% endif %}</button>
-  <button type="button" data-tab="leads">Sin acción{% if no_action %}<span class="count warn">{{ no_action|length }}</span>{% endif %}</button>
+  <button type="button" data-tab="leads">Leads{% if no_action or stale %}<span class="count warn">{{ no_action|length|add:stale.count }}</span>{% endif %}</button>
   <button type="button" data-tab="team">Actividad{% if nav_mentions %}<span class="count">{{ nav_mentions }}</span>{% endif %}</button>
 </div>
 <div class="grid cols-2">
@@ -28,6 +28,10 @@
       {% for o in no_action %}<div class="task"><div class="grow"><a href="{% url 'opportunity' o.pk %}"><b>{{ o.title }}</b></a><div class="meta"><span>{{ o.company }}</span><span>{{ o.stage }}</span>{% if o.owner_id != user.pk and o.owner %}<span>{{ o.owner }}</span>{% endif %}</div></div><button class="next none" data-modal="{% url 'task_next' o.pk %}">+ Acción</button></div>
       {% empty %}<div class="empty">Todas las oportunidades abiertas tienen su próximo paso. Así se hace.</div>{% endfor %}
     </section>
+    {% if stale %}<section class="card" data-pane="leads" style="border-color:color-mix(in srgb,var(--accent) 45%,transparent)"><div class="spread"><h2>Leads estancados</h2><a class="chip accent" href="{% url 'pipeline' %}?action=stale{% if user.sees_all %}&assignee={% endif %}">{{ stale|length }} · ver en el tablero</a></div>
+      <p class="muted small" style="margin-bottom:10px">Llevan {{ stale_days }} días o más sin una nota, una llamada, un cambio de etapa ni una tarea. Muévelos o dalos por perdidos.</p>
+      {% for o in stale %}<div class="task"><div class="grow"><a href="{% url 'opportunity' o.pk %}"><b>{{ o.title }}</b></a><div class="meta"><span>{{ o.company }}</span><span>{{ o.stage }}</span>{% if o.owner_id != user.pk and o.owner %}<span>{{ o.owner }}</span>{% endif %}<span style="color:var(--accent)">{{ o.idle_days }} días sin tocar</span></div></div>{% if not o.next_action_at %}<button class="next none" data-modal="{% url 'task_next' o.pk %}">+ Acción</button>{% endif %}</div>{% endfor %}
+    </section>{% endif %}
     {% if user.is_management %}
     <section class="card" data-pane="team"><div class="spread"><h2>Últimas empresas</h2><a class="link small" href="{% url 'companies' %}">Ver todas</a></div>
       {% for c in new_companies %}<div class="task"><div class="grow"><a href="{% url 'company' c.pk %}"><b>{{ c.name }}</b></a><div class="meta"><span>{{ c.created_at|due }}</span>{% if c.owner %}<span>{{ c.owner }}</span>{% endif %}{% if c.city %}<span>{{ c.city }}</span>{% endif %}</div></div></div>

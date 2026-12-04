@@ -147,6 +147,31 @@
   });
   document.body.addEventListener('htmx:afterSwap', syncLine);
 
+  /* producto: vista previa del precio anual (12 meses menos el descuento) y de la subida de precio (IPC) */
+  const raiseHelp = new WeakMap();
+  function previewRaise(e) {
+    if (!['id_raise_value', 'id_raise_kind', 'id_price', 'id_annual_discount', 'id_billing_model'].includes(e.target.id) || !$('#id_annual_discount')) return;
+    const num = el => el && el.value !== '' ? parseFloat(el.value.replace(',', '.')) : NaN;
+    const eur = n => n.toLocaleString('es-ES', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' €';
+    const hint = (input, text) => {
+      const help = input && input.closest('.field').querySelector('.help');
+      if (!help) return;
+      if (!raiseHelp.has(help)) raiseHelp.set(help, help.textContent);
+      help.textContent = text || raiseHelp.get(help);
+    };
+    const discountInput = $('#id_annual_discount'), recurring = $('#id_billing_model').value === 'monthly';
+    const price = num($('#id_price')), discount = num(discountInput) || 0, value = num($('#id_raise_value'));
+    const annual = p => p * 12 * (100 - discount) / 100;
+    if (!discountInput.disabled) hint(discountInput, recurring && !isNaN(price) ? 'Precio anual: ' + eur(annual(price)) + ' (12 × ' + eur(price) + (discount ? ' − ' + discount + ' %' : '') + ')' : '');
+    const input = $('#id_raise_value');
+    if (!input) return;
+    if (!value || isNaN(price)) { hint(input, ''); return; }
+    const next = $('#id_raise_kind').value === 'amount' ? price + value : price * (1 + value / 100);
+    hint(input, 'Al guardar: ' + eur(price) + ' → ' + eur(next) + (recurring ? ' · anual ' + eur(annual(price)) + ' → ' + eur(annual(next)) : ''));
+  }
+  document.addEventListener('input', previewRaise);
+  document.addEventListener('change', previewRaise);
+
   /* IA: rellena los campos vacíos del formulario a partir de un texto pegado o de una búsqueda en internet */
   document.addEventListener('click', e => {
     const button = e.target.closest('[data-ai-fill], [data-ai-web]');

@@ -104,7 +104,7 @@ española: revísalo con tu asesoría antes de usarlo (plantillas en `templates/
 
 | Variable | Por defecto | Para qué |
 |---|---|---|
-| `STRIPE_SECRET_KEY` | vacío (desactivado) | Clave de Stripe. Basta una restringida con lectura de Products y Prices (`rk_live_…`). |
+| `STRIPE_SECRET_KEY` | vacío (desactivado) | Clave de Stripe. Basta una restringida con lectura de Products y Prices (`rk_live_…`); para publicar subidas de precio desde el CRM necesita además escritura en ambos. |
 
 Con la clave puesta, **Productos → Precios de Stripe** (o `./qopencrm.sh manage sync_stripe`, y una vez al día el
 proceso en segundo plano) trae al catálogo cada producto activo de Stripe con precio recurrente en euros: cuota base

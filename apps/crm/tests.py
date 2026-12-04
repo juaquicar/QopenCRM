@@ -1230,3 +1230,259 @@ class TeamsMeetingCardTests(Base):
         self.assertIn("Unirse a la reunión", page)
         self.assertIn("mar 1 dic 2026, 10:00<", page.replace(" <", "<"))
         self.assertIn(note.body, page)
+
+
+class LeadSignalTests(Base):
+    """Color de la tarjeta según su próxima acción y aviso de leads estancados en Hoy."""
+
+    def setUp(self):
+        self.client.force_login(self.ana)
+        self.now = timezone.now()
+
+    def age(self, opp, days):
+        """Envejece la oportunidad y todo lo suyo, como si nadie la hubiera tocado en ese tiempo."""
+        old = self.now - timedelta(days=days)
+        Opportunity.objects.filter(pk=opp.pk).update(updated_at=old, created_at=old)
+        Activity.objects.filter(opportunity=opp).update(created_at=old)
+        Task.objects.filter(opportunity=opp).update(created_at=old)
+
+    def task(self, opp, **delta):
+        return Task.objects.create(title="Llamar", opportunity=opp, company=opp.company, assignee=self.ana, due_at=self.now + timedelta(**delta))
+
+    def signal(self, opp):
+        return Opportunity.with_last_touch(Opportunity.objects.filter(pk=opp.pk)).get().signal
+
+    def test_card_colour(self):
+        soon, late, far, stale, fresh, held = (self.make_opp() for _ in range(6))
+        self.task(soon, hours=30)
+        self.task(late, hours=-3)
+        self.task(far, days=10)
+        self.task(stale, days=10)
+        held.hold(timezone.localdate() + timedelta(days=30), "Esperan presupuesto")
+        for opp in (soon, late, stale, held):
+            self.age(opp, 20)
+        self.assertEqual([self.signal(o) for o in (soon, late, far, stale, fresh, held)], ["soon", "late", "", "stale", "", ""])
+        board = self.client.get("/pipeline/")
+        for css in ("sig-soon", "sig-late", "sig-stale"):
+            self.assertContains(board, f"deal prio-2 {css}", count=1)
+        self.assertContains(self.client.get("/pipeline/?action=stale"), "deal prio-2", count=1)
+
+    def test_touch_revives_a_stale_lead(self):
+        opp = self.make_opp()
+        self.age(opp, 20)
+        self.assertEqual(self.signal(opp), "stale")
+        Activity.objects.create(company=opp.company, opportunity=opp, user=self.ana, kind=Activity.Kind.NOTE, body="Hablado con el cliente")
+        self.assertEqual(self.signal(opp), "")
+
+    def test_home_lists_stale_leads(self):
+        opp = self.make_opp()
+        self.assertNotContains(self.client.get("/"), "Leads estancados")
+        self.age(opp, 20)
+        home = self.client.get("/")
+        self.assertContains(home, "Leads estancados")
+        self.assertContains(home, "20 días sin tocar")
+        self.assertContains(home, "1 estancada.")
+        self.client.force_login(self.luis)  # no es suya: no se la contamos
+        self.assertNotContains(self.client.get("/"), "Leads estancados")
+
+
+class PriceRaiseTests(Base):
+    """Subida de tarifa (IPC) desde el propio formulario del producto."""
+
+    def setUp(self):
+        self.client.force_login(self.boss)
+
+    def save(self, product, **extra):
+        data = {"code": product.code, "name": product.name, "billing_model": product.billing_model, "unit": product.unit, "status": product.status,
+                "price": "" if product.price is None else str(product.price), "annual_discount": str(product.annual_discount),
+                "family": product.family_id or "", "tier_level": product.tier_level or "", **extra}
+        response = self.client.post(f"/m/product/{product.pk}/", data)
+        product.refresh_from_db()
+        return response
+
+    def test_percentage_raises_monthly_and_annual(self):
+        self.assertContains(self.client.get(f"/m/product/{self.pro.pk}/"), "Subir precio (IPC)")
+        self.assertEqual(self.save(self.pro, raise_value="3.2", raise_kind="percent").status_code, 204)
+        self.assertEqual((self.pro.price, self.pro.price_annual), (Decimal("516.00"), Decimal("6192.00")))  # sin descuento anual: 12 meses
+        self.save(self.pro)  # guardar sin subida no toca el precio
+        self.assertEqual(self.pro.price, Decimal("516.00"))
+
+    def test_amount_raises_and_keeps_the_annual_ratio(self):
+        self.save(self.pro, raise_value="25", raise_kind="amount")
+        self.assertEqual((self.pro.price, self.pro.price_annual), (Decimal("525.00"), Decimal("6300.00")))
+        self.assertContains(self.save(self.pro, raise_value="-900", raise_kind="amount"), "negativo")
+        self.assertEqual(self.pro.price, Decimal("525.00"))
+
+    def test_not_offered_without_a_price_or_on_a_new_product(self):
+        self.assertNotContains(self.client.get(f"/m/product/{self.elektra.pk}/"), "Subir precio")
+        self.assertNotContains(self.client.get("/m/product/"), "Subir precio")
+
+
+@override_settings(STRIPE_SECRET_KEY="sk_test_x")
+class StripeRaiseTests(Base):
+    """La subida de un producto de Stripe se enseña, se confirma y solo entonces se publica allí."""
+
+    def setUp(self):
+        self.client.force_login(self.boss)
+        Product.objects.filter(pk=self.pro.pk).update(stripe_product_id="prod_pro", price=Decimal("349.00"), price_annual=Decimal("3769.20"), annual_discount=10)
+        self.pro.refresh_from_db()
+        self.posts = []
+
+    def stripe_price(self, pid, interval, flat, users):
+        return {"id": pid, "currency": "eur", "billing_scheme": "tiered", "tiers_mode": "volume", "nickname": f"PRO {interval}", "tax_behavior": "exclusive",
+                "metadata": {}, "recurring": {"interval": interval, "interval_count": 1, "usage_type": "licensed"},
+                "product": {"id": "prod_pro", "name": "Atlas TELCO - PRO", "active": True, "default_price": "price_m"},
+                "tiers": [{"up_to": 1, "unit_amount": 0, "flat_amount": flat}, {"up_to": None, "unit_amount": users, "flat_amount": flat}]}
+
+    def fake_get(self, path, params):
+        return {"data": [self.stripe_price("price_m", "month", 34900, 785), self.stripe_price("price_y", "year", 376920, 8477)]}
+
+    def fake_post(self, path, params, idempotency_key=None):
+        self.posts.append((path, dict(params), idempotency_key))
+        if path != "prices":
+            return {}
+        if getattr(self, "fail_on", None) == dict(params)["recurring[interval]"]:
+            from apps.catalog.stripe import StripeError
+            raise StripeError("No such product")
+        data = dict(params)
+        return {"id": f"price_new_{data['recurring[interval]']}", "recurring": {"interval": data["recurring[interval]"]}, "billing_scheme": "tiered",
+                "tiers": [{"up_to": 1, "unit_amount": 0, "flat_amount": data["tiers[0][flat_amount]"]},
+                          {"up_to": None, "unit_amount": data["tiers[1][unit_amount]"], "flat_amount": data["tiers[1][flat_amount]"]}]}
+
+    def save(self, **extra):
+        from unittest.mock import patch
+        data = {"code": self.pro.code, "name": self.pro.name, "billing_model": "monthly", "unit": "mes", "status": "active", "family": self.pro.family_id,
+                "tier_level": 4, "price": "349.00", "annual_discount": "10", "raise_value": "10", "raise_kind": "percent", "raise_stripe": "on", **extra}
+        with patch("apps.catalog.stripe._get", self.fake_get), patch("apps.catalog.stripe._post", self.fake_post):
+            response = self.client.post(f"/m/product/{self.pro.pk}/", data)
+        self.pro.refresh_from_db()
+        return response
+
+    def confirm_value(self, response):
+        return re.search(r'name="raise_confirm" value="([^"]+)"', response.content.decode()).group(1)
+
+    def test_preview_then_confirm_publishes_and_archives(self):
+        preview = self.save()
+        self.assertContains(preview, "Esto se va a publicar en Stripe")
+        self.assertContains(preview, "383,90")   # cuota base mensual: 349 + 10 %
+        self.assertContains(preview, "8,64")     # por usuario: 7,85 + 10 %, redondeado al céntimo
+        self.assertContains(preview, "Confirmar y publicar en Stripe")
+        self.assertEqual((self.posts, self.pro.price), ([], Decimal("349.00")))  # enseñar no escribe nada
+        self.assertEqual(self.save(raise_confirm=self.confirm_value(preview)).status_code, 204)
+        created = [p for p in self.posts if p[0] == "prices"]
+        self.assertEqual([(p[1]["recurring[interval]"], p[1]["tiers[0][flat_amount]"], p[1]["tiers[1][unit_amount]"], p[1]["tiers[1][up_to]"], p[1]["metadata[crm_replaces]"]) for p in created],
+                         [("month", 38390, 864, "inf", "price_m"), ("year", 414612, 9325, "inf", "price_y")])
+        self.assertTrue(all(p[2] for p in created))
+        self.assertEqual([(p[0], p[1]) for p in self.posts[2:]], [("products/prod_pro", {"default_price": "price_new_month"}),
+                                                                  ("prices/price_m", {"active": "false"}), ("prices/price_y", {"active": "false"})])
+        self.assertEqual((self.pro.price, self.pro.price_annual), (Decimal("383.90"), Decimal("4146.12")))
+        self.assertEqual(self.pro.user_tiers, [{"up_to": None, "month": 8.64, "year": 93.25}])
+
+    def test_changing_the_raise_after_the_preview_asks_again(self):
+        preview = self.save()
+        again = self.save(raise_value="12", raise_confirm=self.confirm_value(preview))
+        self.assertContains(again, "Esto se va a publicar en Stripe")
+        self.assertEqual(self.posts, [])
+
+    def test_failure_rolls_back_what_was_created_and_keeps_the_catalogue(self):
+        preview = self.save()
+        self.fail_on = "year"
+        failed = self.save(raise_confirm=self.confirm_value(preview))
+        self.assertContains(failed, "No such product")
+        self.assertEqual(self.posts[-1][:2], ("prices/price_new_month", {"active": "false"}))
+        self.assertFalse(any(p[0] in ("prices/price_m", "products/prod_pro") for p in self.posts))
+        self.assertEqual(self.pro.price, Decimal("349.00"))
+
+    def test_unticked_only_changes_the_catalogue(self):
+        self.assertEqual(self.save(raise_stripe="").status_code, 204)
+        self.assertEqual((self.posts, self.pro.price), ([], Decimal("383.90")))
+
+
+class AnnualPricingTests(Base):
+    """El anual de un recurrente son 12 meses menos su descuento, y el presupuesto sale en mensual o en anual."""
+
+    def setUp(self):
+        self.client.force_login(self.boss)
+
+    def test_annual_price_comes_from_the_discount(self):
+        data = {"code": "TELCO-PRO", "name": "Plan Pro", "billing_model": "monthly", "unit": "mes", "status": "active", "family": self.pro.family_id,
+                "tier_level": 4, "price": "500", "annual_discount": "10"}
+        self.assertEqual(self.client.post(f"/m/product/{self.pro.pk}/", data).status_code, 204)
+        self.pro.refresh_from_db()
+        self.assertEqual((self.pro.annual_discount, self.pro.price_annual), (Decimal("10.00"), Decimal("5400.00")))
+        self.assertContains(self.client.post(f"/m/product/{self.pro.pk}/", {**data, "annual_discount": "120"}), "0 a 100")
+        self.client.post(f"/m/product/{self.training.pk}/", {"code": "FORM", "name": "Formación", "billing_model": "hourly", "unit": "hora", "status": "active", "price": "60", "annual_discount": "0"})
+        self.training.refresh_from_db()
+        self.assertIsNone(self.training.price_annual)  # solo los recurrentes tienen anual
+
+    def test_stripe_prices_set_the_discount(self):
+        self.pro.price, self.pro.price_annual = Decimal("349.00"), Decimal("3769.20")
+        self.pro.discount_from_annual()
+        self.assertEqual(self.pro.annual_discount, Decimal("10.00"))
+
+    def test_quote_exports_monthly_and_annual(self):
+        from apps.sales import services
+        Product.objects.filter(pk=self.pro.pk).update(annual_discount=10)
+        opp = self.make_opp()
+        OpportunityLine.objects.create(opportunity=opp, product=self.pro, billing_model="monthly", quantity=2, unit_price=500)
+        OpportunityLine.objects.create(opportunity=opp, product=self.setup, billing_model="one_off", quantity=1, unit_price=1500)
+        quote = services.create_quote(opp, self.boss)
+        annual = services.lines_in(quote.lines, "annual")
+        self.assertEqual([(l["period"], l["unit_price"], l["total"]) for l in annual if l["billing_model"] == "monthly"], [("annual", "5400.00", "10800.00")])
+        self.assertEqual([l["total"] for l in annual if l["billing_model"] == "one_off"], ["1500.00"])  # lo no recurrente no cambia
+        back = services.lines_in(annual, "monthly")
+        self.assertEqual([l["unit_price"] for l in back if l["billing_model"] == "monthly"], ["500.00"])
+        self.assertEqual(Quote.objects.get(pk=quote.pk).lines, quote.lines)  # exportar no toca lo guardado
+        page = self.client.get(f"/presupuestos/{quote.pk}/")
+        self.assertContains(page, "?periodo=mensual")
+        self.assertContains(page, "?periodo=anual")
+        pdf = self.client.get(f"/presupuestos/{quote.pk}/pdf/?periodo=anual")
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+        self.assertIn("anual.pdf", pdf["Content-Disposition"])
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        self.client.post(f"/presupuestos/{quote.pk}/enviar/", {"to": "cliente@acme.es", "subject": "Presupuesto", "body": "Hola", "attach": "both"})
+        self.assertEqual([a[0] for a in mail.outbox[-1].attachments], [f"Presupuesto {quote.number} v1 mensual.pdf", f"Presupuesto {quote.number} v1 anual.pdf"])
+
+
+class CatalogPermissionTests(Base):
+    """El catálogo solo lo modifican el superusuario, el CEO y los directores, aunque otro rol tenga marcada la casilla."""
+
+    def test_only_ceo_director_and_superuser(self):
+        Role.objects.filter(code__in=("comercial", "responsable-comercial")).update(can_manage_catalog=True)
+        for code, allowed in (("ceo", True), ("director", True), ("responsable-comercial", False), ("comercial", False)):
+            user = User.objects.create_user(f"{code}@example.com", name=code, role=Role.objects.get(code=code))
+            self.client.force_login(user)
+            self.assertEqual(self.client.get(f"/m/product/{self.pro.pk}/").status_code, 200 if allowed else 403, code)
+            self.assertEqual(user.can_manage_catalog, allowed)
+        self.client.force_login(self.boss)
+        self.assertEqual(self.client.get(f"/m/product/{self.pro.pk}/").status_code, 200)
+
+
+class PriceDateTests(Base):
+    """Cada producto recuerda cuándo se tocó su tarifa por última vez."""
+
+    def test_only_price_changes_move_the_date(self):
+        first = Product.objects.get(pk=self.pro.pk).price_changed_at
+        self.assertIsNotNone(first)  # se fechó al crearlo con precio
+        self.assertIsNone(Product.objects.get(pk=self.elektra.pk).price_changed_at)  # a consultar: no hay tarifa
+        self.pro.name = "Plan Pro 2"
+        self.pro.save()
+        self.assertEqual(Product.objects.get(pk=self.pro.pk).price_changed_at, first)
+        self.pro.price = Decimal("510")
+        self.pro.save(update_fields=["price"])
+        changed = Product.objects.get(pk=self.pro.pk).price_changed_at
+        self.assertGreater(changed, first)
+        self.client.force_login(self.boss)
+        self.assertContains(self.client.get("/productos/"), "Tarifa del")
+
+    def test_stripe_plans_take_the_date_of_their_price(self):
+        from apps.catalog import stripe
+        when = int(datetime(2026, 1, 15, 12, tzinfo=timezone.get_current_timezone()).timestamp())
+        price = lambda interval, flat, created: {"id": f"p_{interval}", "currency": "eur", "created": created, "recurring": {"interval": interval},
+                                                 "product": {"id": "prod_view", "name": "Atlas TELCO - VIEW", "active": True},
+                                                 "tiers": [{"up_to": None, "unit_amount": 100, "flat_amount": flat}]}
+        stripe.sync([price("month", 2990, when - 500), price("year", 32292, when)])
+        product = Product.objects.get(code="ATLAS-TELCO-VIEW")
+        self.assertEqual(int(product.price_changed_at.timestamp()), when)
+        stripe.sync([price("month", 2990, when - 500), price("year", 32292, when)])  # sin cambios: la fecha no se mueve
+        self.assertEqual(int(Product.objects.get(pk=product.pk).price_changed_at.timestamp()), when)

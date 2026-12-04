@@ -6,6 +6,8 @@
     <p class="lede">{{ quote.title|default:opp.title }} · <a class="link" href="{% url 'company' opp.company_id %}">{{ opp.company.name }}</a></p></div>
   <div class="row">
     <a class="btn ghost" href="{% url 'quote_pdf' quote.pk %}" target="_blank">{% icon "pdf" %}PDF</a>
+    {% if recurring %}<a class="btn ghost" href="{% url 'quote_pdf' quote.pk %}?periodo=mensual" target="_blank" title="El mismo presupuesto con las cuotas al mes">{% icon "pdf" %}Mensual</a>
+    <a class="btn ghost" href="{% url 'quote_pdf' quote.pk %}?periodo=anual" target="_blank" title="El mismo presupuesto con las cuotas al año, con su descuento por pago anual">{% icon "pdf" %}Anual</a>{% endif %}
     {% if can_edit %}<a class="btn ghost" href="{% url 'quote_edit' quote.pk %}">{% icon "edit" %}Editar</a>
     <button class="btn" data-modal="{% url 'quote_send' quote.pk %}">{% icon "email" %}Enviar</button>{% endif %}
   </div>

@@ -1,11 +1,14 @@
 """Formularios de la web. Cada uno se abre en un diálogo (ver views.modal_form)."""
 import re
+import secrets
+from decimal import ROUND_HALF_UP, Decimal
 
 from django import forms
 from django.utils import timezone
 
 from apps.accounts.models import Role, User
 from apps.accounts.permissions import scope
+from apps.catalog import stripe
 from apps.catalog.models import Product, ProductFamily
 from apps.integrations.models import Webhook
 from apps.sales.models import HourBank, HourEntry, Nda, QuoteTemplate, Subscription
@@ -397,9 +400,93 @@ class HoldForm(forms.Form):
 
 
 class ProductForm(BaseForm):
+    """Además de editar el producto, sube su tarifa de una vez (IPC anual): un porcentaje o un importe sobre el precio.
+
+    Si el producto viene de Stripe, la subida se publica también allí: primero se enseña qué precios se
+    van a crear (`stripe_plan`) y solo al confirmar esa misma propuesta la aplica la vista.
+    """
+
+    raise_value = forms.DecimalField(label="Subir precio (IPC)", required=False, max_digits=10, decimal_places=2,
+                                     widget=forms.NumberInput(attrs={"step": "0.01", "placeholder": "p. ej. 3,2", "inputmode": "decimal"}),
+                                     help_text="Se aplica al guardar, sobre el precio y el precio anual. En negativo, baja.")
+    raise_kind = forms.ChoiceField(label="Tipo de subida", required=False, choices=[("percent", "% sobre el precio"), ("amount", "€ sobre el precio")])
+    raise_stripe = forms.BooleanField(label="Publicar la subida en Stripe (precios nuevos para las altas; quien ya está suscrito no cambia)", required=False, initial=True)
+    field_order = ["family", "code", "name", "description", "billing_model", "unit", "price", "annual_discount", "raise_value", "raise_kind", "raise_stripe"]
+    stripe_plan = None
+    stripe_confirmed = False
+    stripe_nonce = ""
+
     class Meta:
         model = Product
-        fields = ["family", "code", "name", "description", "billing_model", "unit", "price", "price_annual", "tier_level", "is_addon", "status"]
+        fields = ["family", "code", "name", "description", "billing_model", "unit", "price", "annual_discount", "tier_level", "is_addon", "status"]
+        labels = {"price": "Precio (al mes, si es recurrente)"}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["annual_discount"].help_text = "Solo recurrentes: el precio anual es 12 meses menos este descuento."
+        self.fields["annual_discount"].widget.attrs.update(min="0", max="100")
+        if self.instance.pk and self.instance.price_changed_at:
+            self.fields["price"].help_text = f"Tarifa modificada por última vez el {timezone.localtime(self.instance.price_changed_at):%d/%m/%Y}."
+        if self.instance.pk and self.instance.price_annual is not None:
+            self.fields["annual_discount"].help_text += f" Ahora: {str(self.instance.price_annual).replace('.', ',')} €/año."
+        if self.instance.pk and self.instance.stripe_product_id:  # los dos precios los manda Stripe: el descuento es el que resulta de ellos
+            self.fields["annual_discount"].disabled = True
+            self.fields["annual_discount"].help_text = f"Lo fija Stripe con sus precios mensual y anual ({str(self.instance.price_annual).replace('.', ',')} €/año)."
+        if not self.instance.pk or self.instance.price is None:  # sin tarifa no hay nada que subir
+            del self.fields["raise_value"], self.fields["raise_kind"], self.fields["raise_stripe"]
+        elif not (self.instance.stripe_product_id and stripe.enabled()):
+            del self.fields["raise_stripe"]
+            if self.instance.stripe_product_id:
+                self.fields["raise_value"].help_text += " Ojo: este producto toma sus precios de Stripe y la próxima sincronización los sustituirá; súbelo también allí."
+        else:
+            self.fields["raise_value"].help_text = ("Sube la cuota base y el precio por usuario, mensual y anual, en la misma proporción. "
+                                                    "Antes de publicar nada en Stripe verás los importes y tendrás que confirmarlos.")
+
+    def new_nonce(self):
+        self.stripe_nonce = secrets.token_hex(8)
+
+    def clean_annual_discount(self):
+        discount = self.cleaned_data.get("annual_discount") or Decimal(0)
+        if not 0 <= discount <= 100:
+            raise forms.ValidationError("El descuento va de 0 a 100.")
+        return discount
+
+    def _post_clean(self):
+        before = self.instance.price_annual
+        super()._post_clean()
+        self.instance.derive_annual()  # el anual siempre sale del mensual y del descuento
+        if self.instance.stripe_product_id and not self.cleaned_data.get("raise_value") and before is not None and self.instance.price_annual is not None:
+            self.instance.price_annual = before  # sin subida, el anual de Stripe se respeta al céntimo
+
+    def clean(self):
+        data = super().clean()
+        value = data.get("raise_value")
+        if not value:
+            return data
+        price = data.get("price")
+        if not price:
+            self.add_error("raise_value", "Indica antes un precio sobre el que aplicar la subida.")
+            return data
+        cent = Decimal("0.01")
+        factor = (price + value) / price if data.get("raise_kind") == "amount" else 1 + value / Decimal(100)
+        new = price * factor
+        if new < 0:
+            self.add_error("raise_value", "El precio no puede quedar en negativo.")
+            return data
+        data["price"] = new.quantize(cent, ROUND_HALF_UP)
+        if data.get("raise_stripe") and not self.errors:
+            try:
+                self.stripe_plan = stripe.plan_raise(self.instance, factor)
+            except stripe.StripeError as err:
+                self.add_error("raise_value", f"Stripe: {err}")
+                return data
+            token, _, nonce = self.data.get("raise_confirm", "").partition(":")
+            if token == self.stripe_plan["token"] and nonce:
+                self.stripe_confirmed, self.stripe_nonce = True, nonce
+            else:  # primera pasada, o la propuesta ha cambiado desde que se enseñó
+                self.new_nonce()
+                self.add_error(None, "Revisa los precios que se van a crear en Stripe y confirma.")
+        return data
 
 
 class FamilyForm(BaseForm):
@@ -437,6 +524,7 @@ class RoleForm(BaseForm):
     class Meta:
         model = Role
         fields = ["name", "view_scope", "edit_scope", "can_delete", "can_export", "can_manage_catalog", "can_manage_pipeline", "can_manage_events", "can_manage_knowledge", "can_manage_incentives", "can_use_api", "mcp_tools"]
+        help_texts = {"can_manage_catalog": "Solo tiene efecto en CEO y Director: el resto de roles nunca modifica productos ni precios."}
 
     def __init__(self, *args, **kwargs):
         from apps.integrations.mcp import tool_choices
@@ -498,6 +586,8 @@ class EmailListField(forms.CharField):
 
 
 class QuoteSendForm(forms.Form):
+    ATTACH = [("", "Tal como está el presupuesto"), ("monthly", "Con la cuota mensual"), ("annual", "Con la cuota anual"), ("both", "Las dos opciones: un PDF mensual y otro anual")]
+    attach = forms.ChoiceField(label="PDF adjunto", choices=ATTACH, required=False)
     to = EmailListField(label="Para", max_length=300)
     cc = EmailListField(label="Copia (CC)", max_length=300, required=False)
     subject = forms.CharField(label="Asunto", max_length=200)

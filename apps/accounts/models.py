@@ -9,6 +9,9 @@ from django.db import models
 from django.utils import timezone
 
 
+CATALOG_ROLES = ("ceo", "director")  # únicos roles que pueden modificar productos y precios
+
+
 class Role(models.Model):
     """Rol comercial. El superusuario ajusta el alcance de cada uno desde Ajustes."""
 
@@ -131,7 +134,8 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     @property
     def can_manage_catalog(self):
-        return self._flag("can_manage_catalog")
+        """El catálogo y sus precios solo los tocan el superusuario, el CEO y los directores, diga lo que diga el rol."""
+        return self.is_superuser or bool(self.role and self.role.code in CATALOG_ROLES and self.role.can_manage_catalog)
 
     @property
     def can_manage_pipeline(self):

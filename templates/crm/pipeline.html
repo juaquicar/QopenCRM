@@ -40,5 +40,11 @@
 </form>
 {% if ai_enabled %}<form class="filters hide-m" method="post" action="{% url 'ai_search' %}" style="margin-top:-6px">{% csrf_token %}
   <div class="search" style="max-width:520px"><input name="question" placeholder="✦ Pídelo con tus palabras: «lo de Plan Pro sin próxima acción de Ana»" aria-label="Buscar con IA"></div><button class="btn ghost sm">Buscar con IA</button></form>{% endif %}
+<div class="legend" aria-label="Qué significa el color de cada tarjeta"><b>Colores:</b>
+  <span class="sig-soon" title="Su próxima acción cae en las próximas 48 horas"><i></i>Acción en 48 h</span>
+  <span class="sig-late" title="La próxima acción ya ha pasado de fecha"><i></i>Acción vencida</span>
+  <span class="sig-stale" title="Nadie la ha tocado en {{ stale_days }} días: ni notas, ni llamadas, ni cambios de etapa, ni tareas"><i></i>Estancada · {{ stale_days }} días sin tocar</span>
+  <span title="Tiene su próxima acción a más de 48 horas, o está parada por el cliente"><i></i>Al día</span>
+</div>
 {% include "crm/_board.html" %}
 {% endblock %}

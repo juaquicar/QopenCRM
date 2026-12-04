@@ -23,11 +23,19 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
   entre pantallas. En Android, accesos directos del icono y «Compartir» hacia el CRM.
 - Dirección y dirección general pueden crear y gestionar ferias y eventos.
 - Prefijo `[QopenCRM]` con empresa y oportunidad en el asunto de los correos internos.
+- Las tarjetas de lead se tiñen según su próxima acción (en 48 horas, vencida) y las estancadas —14 días sin
+  actividad— se señalan en el tablero, en **Hoy** y con el filtro **Estancadas**.
+- Subida de precio de un producto desde su formulario, en porcentaje o en importe, con vista previa; en los planes
+  de Stripe se publica allí tras confirmar (precios nuevos, los anteriores archivados).
+- Descuento por pago anual en los productos recurrentes: el precio anual se calcula solo. Presupuestos en versión
+  mensual o anual, también al enviarlos (y por MCP: `annual_discount_pct`).
+- Fecha del último cambio de tarifa de cada producto en el catálogo.
 
 ### Cambiado
 
 - El menú **Pipeline** pasa a llamarse **Leads**.
 - Los formularios rápidos de empresa y contacto muestran todos los campos.
+- El catálogo y sus precios solo los modifican el superusuario, el CEO y los directores.
 
 ### Corregido
 

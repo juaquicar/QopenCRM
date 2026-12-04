@@ -5,13 +5,16 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
-from django.db.models import Q
+from django.db.models import Max, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 
 from apps.catalog.models import BillingModel, Product
 
 User = settings.AUTH_USER_MODEL
 HOLD_TASK = "Revisar oportunidad parada"
+SOON_HOURS = 48  # próxima acción inminente: la tarjeta se tiñe de azul
+STALE_DAYS = 14  # sin tocarse este tiempo, la oportunidad se da por estancada
 
 _LEGAL = re.compile(r"\b(s\.?l\.?u?\.?|s\.?a\.?u?\.?|s\.?c\.?|s\.?coop\.?|sociedad limitada|sociedad anonima|ltd|inc|gmbh)\b")
 
@@ -344,6 +347,46 @@ class Opportunity(Stamped):
         self.tasks.filter(done_at__isnull=True, title__startswith=HOLD_TASK).update(done_at=timezone.now())
         self.refresh_next_action()
         Activity.objects.create(company=self.company, opportunity=self, user=user, kind=Activity.Kind.SYSTEM, subject="Reanudada", body=note)
+
+    @staticmethod
+    def with_last_touch(queryset):
+        """Anota `last_touch`: lo último que le pasó a la oportunidad (edición, actividad, o tarea creada o hecha)."""
+        def latest(model, field):
+            return Subquery(model.objects.filter(opportunity=OuterRef("pk")).order_by().values("opportunity").annotate(m=Max(field)).values("m"))
+        return queryset.annotate(last_touch=Greatest(
+            "updated_at",
+            Coalesce(latest(Activity, "created_at"), "updated_at"),
+            Coalesce(latest(Task, "created_at"), "updated_at"),
+            Coalesce(latest(Task, "done_at"), "updated_at"),
+        ))
+
+    @classmethod
+    def stale(cls, queryset):
+        """Abiertas, sin parar, que nadie ha tocado en STALE_DAYS días y sin nada vencido ni inminente que ya avise."""
+        now = timezone.now()
+        return cls.with_last_touch(queryset).filter(
+            stage__is_won=False, stage__is_lost=False, on_hold_until__isnull=True, last_touch__lt=now - timedelta(days=STALE_DAYS),
+        ).exclude(next_action_at__lt=now + timedelta(hours=SOON_HOURS))
+
+    @property
+    def idle_days(self):
+        touch = getattr(self, "last_touch", None)
+        return (timezone.now() - touch).days if touch else 0
+
+    @property
+    def signal(self):
+        """Color de la tarjeta: «late» vencida, «soon» acción en 48 h, «stale» estancada. Requiere with_last_touch para la última."""
+        if not self.stage.is_open:
+            return ""
+        if self.on_hold:
+            return "late" if self.hold_overdue else ""
+        now = timezone.now()
+        if self.next_action_at:
+            if self.next_action_at < now:
+                return "late"
+            if self.next_action_at <= now + timedelta(hours=SOON_HOURS):
+                return "soon"
+        return "stale" if self.idle_days >= STALE_DAYS else ""
 
     @property
     def first_year_value(self):

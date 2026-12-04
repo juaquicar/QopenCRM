@@ -148,6 +148,7 @@
     <li><b>Arrastra una tarjeta</b> a otra columna para cambiarla de etapa. En el móvil, entra en el lead y toca la etapa nueva.</li>
     <li>Al arrastrar aparecen abajo <b>Ganada</b> y <b>Perdida</b>. Perder pide siempre un motivo.</li>
     <li>La etiqueta inferior de cada tarjeta es su próxima acción: verde, en plazo; roja, vencida; <b>+ Próxima acción</b>, no tiene.</li>
+    <li>El <b>fondo de la tarjeta</b> avisa de un vistazo: <b>azul</b>, tiene una acción en las próximas 48 horas; <b>rojo</b>, la acción está vencida; <b>naranja</b>, está estancada: lleva 14 días o más sin una nota, llamada, correo, cambio de etapa ni tarea. Las estancadas salen también en <b>Hoy</b>, y el filtro de próxima acción tiene la opción <b>Estancadas</b>.</li>
     <li><b>Lista</b> (arriba a la derecha) enseña lo mismo en tabla, mejor para repasar muchas de una vez.</li>
   </ul>
   {% shot "lista" "La misma información en vista de lista" %}
@@ -197,6 +198,7 @@
   {% shot "presupuesto-editor" "Editor: datos del documento, cliente, líneas con totales al momento y notas" "tall" %}
   <h3>Ver, editar y enviar</h3>
   {% shot "presupuesto" "Ficha: vista previa del PDF, importe, estado y versiones" %}
+  <p><b>Mensual o anual:</b> si el presupuesto lleva cuotas recurrentes, junto a <b>PDF</b> tienes <b>Mensual</b> y <b>Anual</b>: el mismo presupuesto con las cuotas al mes o al año. El anual son 12 mensualidades menos el descuento por pago anual de cada producto. Al <b>Enviar</b> eliges qué adjuntar: tal como está, el mensual, el anual o los dos.</p>
   <ul class="manual-list">
     <li><b>Editar</b> no modifica el presupuesto: crea su <b>versión siguiente</b> (v2, v3…). La anterior queda tal como se emitió, con su PDF.</li>
     <li><b>No se pueden borrar.</b> Si uno ya no vale, márcalo como rechazado o crea una versión nueva.</li>
@@ -262,7 +264,11 @@
   {% if p.can_manage_catalog %}<ul class="manual-list">
     <li>Pulsa un producto para editarlo; <b>+ Producto</b> y <b>+ Familia</b> para crear.</li>
     <li>Estados: <b>activo</b> (se ofrece), <b>borrador</b> (en preparación) y <b>retirado</b> (ya no se vende; lo vendido se conserva).</li>
-    <li>Cambiar un precio no altera oportunidades ni presupuestos ya hechos: cada línea guarda el suyo.</li>
+    <li><b>Mensual y anual:</b> un producto recurrente tiene su precio al mes y su <b>descuento por pago anual</b>. El precio anual se calcula solo: 12 meses menos ese descuento. En los planes de Stripe el descuento es el que resulta de sus dos precios.</li>
+    <li><b>Fecha de la tarifa:</b> bajo cada precio ves cuándo se modificó por última vez (precio, descuento anual o precio por usuario). En los planes de Stripe es la fecha en que se creó allí el precio vigente.</li>
+    <li><b>Subir precio (IPC):</b> al editar un producto con tarifa, indica la subida en porcentaje o en euros y guarda. Se aplica al precio y, con él, al anual; antes de guardar ves cómo queda. En negativo, baja.</li>
+    <li><b>Planes que vienen de Stripe:</b> con «Publicar la subida en Stripe» marcado, al guardar ves primero la cuota base y el precio por usuario, mensual y anual, tal como quedarían. Al confirmar se crean los precios nuevos en Stripe, pasan a ser los que se ofrecen en las altas y los anteriores se archivan. Quien ya está suscrito sigue con su precio. Si desmarcas la casilla solo cambia el catálogo, y la próxima sincronización con Stripe lo devolverá a lo que haya allí.</li>
+    <li>Cambiar un precio no altera oportunidades, presupuestos ni suscripciones ya hechos: cada uno guarda el suyo.</li>
   </ul>{% else %}<p class="manual-tip">Tu perfil consulta el catálogo pero no lo modifica. Si falta un producto o un precio está mal, avisa a quien lo gestiona.</p>{% endif %}
 </section>
 

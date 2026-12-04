@@ -1,6 +1,7 @@
 """Lógica comercial: ganar una oportunidad, generar presupuestos versionados."""
+import copy
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
 from django.conf import settings
@@ -10,7 +11,7 @@ from django.db import transaction
 from django.template.loader import render_to_string
 from django.utils import timezone, translation
 
-from apps.catalog.models import BillingModel
+from apps.catalog.models import BillingModel, Product
 from apps.crm.models import Activity, Company, OpportunityLine
 from apps.integrations.webhooks import emit
 
@@ -61,8 +62,47 @@ def _plain(number):
     return str(number.to_integral()) if number == number.to_integral() else str(number.normalize())
 
 
+def annual_discount_for(code):
+    """Descuento por pago anual del producto de una línea; las líneas libres no tienen."""
+    product = Product.objects.filter(code=code).only("annual_discount").first() if code else None
+    return str(product.annual_discount) if product else "0"
+
+
+def lines_in(lines, period):
+    """Las mismas líneas con las cuotas recurrentes pasadas a `period` (mensual o anual).
+
+    De mes a año son 12 mensualidades menos el descuento por pago anual de cada línea; de año a mes, lo inverso.
+    """
+    out = []
+    for line in lines:
+        line = dict(line)
+        if line["billing_model"] == BillingModel.MONTHLY and line.get("period", "monthly") != period and line.get("unit_price") is not None:
+            keep = (100 - Decimal(line.get("annual_discount") or annual_discount_for(line.get("code")))) / 100 * 12
+            price = Decimal(line["unit_price"])
+            price = price * keep if period == OpportunityLine.Period.ANNUAL else (price / keep if keep else price)
+            price = price.quantize(Decimal("0.01"), ROUND_HALF_UP)
+            total = (Decimal(line["quantity"]) * price * (100 - Decimal(line["discount"])) / 100).quantize(Decimal("0.01"), ROUND_HALF_UP)
+            line.update(unit_price=str(price), total=str(total))
+        if line["billing_model"] == BillingModel.MONTHLY:
+            line["period"] = period
+        out.append(line)
+    return out
+
+
+def has_recurring(quote):
+    return any(line["billing_model"] == BillingModel.MONTHLY for line in quote.lines)
+
+
+PERIOD_LABEL = {"monthly": "mensual", "annual": "anual"}
+
+
+def quote_filename(quote, period=None):
+    return f"Presupuesto {quote.number} v{quote.version}" + (f" {PERIOD_LABEL[period]}" if period else "") + ".pdf"
+
+
 def _line_snapshot(line):
     return {
+        "annual_discount": str(line.product.annual_discount) if line.product_id and line.billing_model == BillingModel.MONTHLY else "0",
         "code": line.product.code if line.product_id else "",
         "description": line.description,
         "billing_model": line.billing_model,
@@ -120,6 +160,7 @@ def clean_lines(rows):
             "quantity": _plain(quantity), "unit": (row.get("unit") or "").strip()[:30],
             "unit_price": None if price is None else str(price.quantize(Decimal("0.01"))),
             "discount": str(discount.quantize(Decimal("0.01"))), "total": str(total),
+            "annual_discount": annual_discount_for((row.get("code") or "").strip()) if billing == BillingModel.MONTHLY else "0",
         })
     if not lines:
         raise ValueError("El presupuesto necesita al menos una línea.")
@@ -201,14 +242,20 @@ def create_quote(opportunity, user=None, template=None):
     return save_quote(opportunity, user, template, data, previous)
 
 
-def send_quote(quote, user, to, cc, subject, body):
-    """Envía el PDF por correo, lo marca como enviado y lo deja en el historial de la cuenta."""
+def send_quote(quote, user, to, cc, subject, body, attach=""):
+    """Envía el PDF por correo, lo marca como enviado y lo deja en el historial de la cuenta.
+
+    `attach`: "" el PDF guardado; "monthly" o "annual", con las cuotas en ese periodo; "both", los dos.
+    """
     message = EmailMessage(
         subject=subject, body=body, to=to, cc=cc, reply_to=[user.email] if user and user.email else None,
     )
-    name = f"Presupuesto {quote.number} v{quote.version}.pdf"
-    with quote.pdf.open("rb") as handle:
-        message.attach(name, handle.read(), "application/pdf")
+    periods = {"monthly": ["monthly"], "annual": ["annual"], "both": ["monthly", "annual"]}.get(attach if has_recurring(quote) else "", [])
+    for period in periods:
+        message.attach(quote_filename(quote, period), render_quote_pdf(quote, period), "application/pdf")
+    if not periods:
+        with quote.pdf.open("rb") as handle:
+            message.attach(quote_filename(quote), handle.read(), "application/pdf")
     message.send()
     quote.status = Quote.Status.SENT if quote.status == Quote.Status.DRAFT else quote.status
     quote.sent_at, quote.sent_to = timezone.now(), ", ".join(to + cc)[:300]
@@ -220,9 +267,13 @@ def send_quote(quote, user, to, cc, subject, body):
     )
 
 
-def render_quote_pdf(quote):
+def render_quote_pdf(quote, period=None):
+    """PDF del presupuesto. Con `period`, las cuotas recurrentes se pasan a mensual o anual sin tocar lo guardado."""
     from weasyprint import HTML
 
+    if period:
+        quote = copy.copy(quote)
+        quote.lines = lines_in(quote.lines, period)
     template = quote.template
     html = render_to_string("sales/quote_pdf.html", {
         "quote": quote, "opportunity": quote.opportunity, "company": quote.opportunity.company,

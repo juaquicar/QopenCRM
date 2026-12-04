@@ -9,11 +9,13 @@ El código sale del metadato «code» del producto en Stripe o, si no lo tiene, 
 («Plataforma - Pro» → PLATAFORMA-PRO). Un nombre «<Familia> - <Plan>» coloca además el producto
 en esa familia y, si el plan se llama View, Lite, Basic, Plus o Pro, le da su nivel.
 """
+import hashlib
 import json
 import re
 import urllib.parse
 import urllib.request
-from decimal import Decimal
+from datetime import datetime, timezone as dt_timezone
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.conf import settings
 from django.db import transaction
@@ -33,9 +35,16 @@ def enabled():
     return bool(settings.STRIPE_SECRET_KEY)
 
 
-def _get(path, params):
-    url = API + path + "?" + urllib.parse.urlencode(params, doseq=True)
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {settings.STRIPE_SECRET_KEY}"})
+def _request(path, params, post=False, idempotency_key=None):
+    """Llama a Stripe. `params` es una lista de pares o un dict; en POST viaja en el cuerpo."""
+    query = urllib.parse.urlencode(params, doseq=True)
+    headers = {"Authorization": f"Bearer {settings.STRIPE_SECRET_KEY}"}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
+    if post:
+        request = urllib.request.Request(API + path, data=query.encode(), headers=headers, method="POST")
+    else:
+        request = urllib.request.Request(API + path + "?" + query, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -47,6 +56,14 @@ def _get(path, params):
         raise StripeError(message or f"Stripe respondió {err.code}") from err
     except OSError as err:
         raise StripeError(f"No se pudo conectar con Stripe: {err}") from err
+
+
+def _get(path, params):
+    return _request(path, params)
+
+
+def _post(path, params, idempotency_key=None):
+    return _request(path, params, post=True, idempotency_key=idempotency_key)
 
 
 def fetch_prices():
@@ -137,6 +154,9 @@ def sync(prices=None):
         source = entry["product"]
         month, year = entry.get("month"), entry.get("year")
         values = {"price": _base(month), "price_annual": _base(year), "user_tiers": _user_tiers(month, year), "stripe_product_id": source["id"]}
+        # la tarifa de un plan de Stripe data de cuando se creó allí su precio más reciente
+        stamp = max((p["created"] for p in (month, year) if p and p.get("created")), default=None)
+        stamp = datetime.fromtimestamp(stamp, tz=dt_timezone.utc) if stamp else now
         product = _find(source)
         if product is None:
             family, tier = _split(source["name"].strip())
@@ -145,12 +165,124 @@ def sync(prices=None):
                 billing_model=BillingModel.MONTHLY, unit="mes", tier_level=TIER_LEVEL.get(tier), stripe_synced_at=now,
                 description=source.get("description") or "", **values,
             )
+            product.discount_from_annual()
+            product.price_changed_at, product.keep_price_stamp = stamp, True
+            product.save(update_fields=["annual_discount", "price_changed_at"])
             result["created"].append(product)
             continue
         changed = [k for k, v in values.items() if getattr(product, k) != v]
         for k in changed:
             setattr(product, k, values[k])
+        product.discount_from_annual()
         product.stripe_synced_at = now
+        if product.price_changed_at is None or set(changed) & set(Product.PRICE_FIELDS):
+            product.price_changed_at = stamp
+        product.keep_price_stamp = True
         product.save()
         result["updated" if changed else "same"].append(product)
     return result
+
+
+# ------------------------------------------------------------------ subida de precios hacia Stripe
+# En Stripe un precio no se edita: se crea otro, se pone por defecto en el producto y se archiva el
+# anterior. Quien ya está suscrito sigue pagando el precio archivado hasta que se le migre.
+
+def _raised(cents, factor):
+    return None if cents is None else int((Decimal(cents) * factor).quantize(Decimal(1), ROUND_HALF_UP))
+
+
+def plan_raise(product, factor):
+    """Qué precios nuevos habría que crear en Stripe para subir `product` en `factor`. Solo lee.
+
+    Devuelve {"product_id", "default_price", "prices": [{"old", "interval", "params", "rows"}], "token"}.
+    """
+    if not enabled():
+        raise StripeError("Falta STRIPE_SECRET_KEY en la configuración del servidor.")
+    if not product.stripe_product_id:
+        raise StripeError("Este producto no está enlazado con Stripe.")
+    page = _get("prices", {"product": product.stripe_product_id, "active": "true", "type": "recurring", "limit": 100,
+                           "expand[]": ["data.product", "data.tiers"]})
+    current = [p for p in page.get("data") or [] if p.get("currency") == "eur" and (p.get("recurring") or {}).get("interval") in ("month", "year")]
+    if not current:
+        raise StripeError("El producto no tiene precios recurrentes activos en Stripe.")
+    plan = {"product_id": product.stripe_product_id, "default_price": None, "prices": []}
+    for price in sorted(current, key=lambda p: p["recurring"]["interval"]):
+        recurring, interval = price["recurring"], price["recurring"]["interval"]
+        if any(row["interval"] == interval for row in plan["prices"]):
+            raise StripeError(f"Hay más de un precio {'mensual' if interval == 'month' else 'anual'} activo en Stripe para este producto: archiva el que sobre antes de subirlo.")
+        if recurring.get("usage_type") != "licensed" or price.get("transform_quantity") or price.get("custom_unit_amount") or price.get("currency_options"):
+            raise StripeError("El precio de Stripe usa una modalidad (consumo medido, varias monedas…) que esta herramienta no sabe replicar: súbelo desde Stripe.")
+        default = (price.get("product") or {}).get("default_price")
+        plan["default_price"] = default["id"] if isinstance(default, dict) else default
+        params = [("product", product.stripe_product_id), ("currency", "eur"), ("recurring[interval]", interval),
+                  ("recurring[interval_count]", recurring.get("interval_count") or 1), ("billing_scheme", price.get("billing_scheme") or "per_unit"),
+                  ("metadata[crm_replaces]", price["id"]), ("expand[]", "tiers")]
+        params += [(f"metadata[{k}]", v) for k, v in (price.get("metadata") or {}).items() if k != "crm_replaces"]
+        if price.get("nickname"):
+            params.append(("nickname", price["nickname"]))
+        if price.get("tax_behavior") in ("inclusive", "exclusive"):
+            params.append(("tax_behavior", price["tax_behavior"]))
+        label = "mes" if interval == "month" else "año"
+        rows = []
+        if price.get("billing_scheme") == "tiered":
+            tiers = price.get("tiers") or []
+            params.append(("tiers_mode", price["tiers_mode"]))
+            for i, tier in enumerate(tiers):
+                flat, unit = _raised(tier.get("flat_amount"), factor), _raised(tier.get("unit_amount"), factor)
+                params.append((f"tiers[{i}][up_to]", tier["up_to"] or "inf"))
+                if flat is not None:
+                    params.append((f"tiers[{i}][flat_amount]", flat))
+                if unit is not None:
+                    params.append((f"tiers[{i}][unit_amount]", unit))
+                if tier.get("unit_amount"):
+                    rows.append({"label": f"Por usuario, {'hasta ' + str(tier['up_to']) if tier['up_to'] else 'más'} · {label}", "old": _eur(tier["unit_amount"]), "new": _eur(unit)})
+            if tiers and (tiers[0].get("flat_amount") or tiers[0].get("unit_amount")):
+                first = tiers[0]
+                key = "flat_amount" if first.get("flat_amount") else "unit_amount"
+                rows.insert(0, {"label": f"Cuota base · {label}", "old": _eur(first[key]), "new": _eur(_raised(first[key], factor))})
+        else:
+            unit = _raised(price.get("unit_amount"), factor)
+            params.append(("unit_amount", unit))
+            rows.append({"label": f"Precio · {label}", "old": _eur(price.get("unit_amount")), "new": _eur(unit)})
+        plan["prices"].append({"old": price["id"], "interval": interval, "params": params, "rows": rows})
+    # huella de lo que se va a crear: lo que el usuario confirma es exactamente lo que se aplica
+    plan["token"] = hashlib.sha256(json.dumps([[p["old"], p["params"]] for p in plan["prices"]], sort_keys=True, default=str).encode()).hexdigest()[:32]
+    return plan
+
+
+def apply_raise(product, plan, nonce=""):
+    """Publica en Stripe los precios de `plan` y deja el catálogo con lo que Stripe ha guardado.
+
+    Primero crea todos los precios nuevos; solo si salen bien cambia el precio por defecto y archiva
+    los anteriores. Si falla una creación, archiva lo que hubiera creado y no toca lo que había.
+    """
+    created = []
+    try:
+        for item in plan["prices"]:
+            created.append(_post("prices", item["params"], idempotency_key=f"crm-raise-{plan['token']}-{nonce}-{item['interval']}"))
+    except StripeError:
+        for price in created:
+            try:
+                _post(f"prices/{price['id']}", {"active": "false"})
+            except StripeError:
+                pass
+        raise
+    by_interval = {item["interval"]: price for item, price in zip(plan["prices"], created)}
+    replaced = {item["old"]: price["id"] for item, price in zip(plan["prices"], created)}
+    try:
+        if plan["default_price"] in replaced:  # un precio por defecto no se puede archivar: antes se releva
+            _post(f"products/{plan['product_id']}", {"default_price": replaced[plan["default_price"]]})
+        for old in replaced:
+            _post(f"prices/{old}", {"active": "false"})
+    except StripeError as err:
+        raise StripeError(f"Los precios nuevos ya están creados en Stripe, pero no se pudieron archivar los anteriores ({err}). "
+                          "Archívalos a mano en Stripe y pulsa «Precios de Stripe» para traer los nuevos.") from err
+    month, year = by_interval.get("month"), by_interval.get("year")
+    if month:
+        product.price = _base(month)
+    if year:
+        product.price_annual = _base(year)
+    product.user_tiers = _user_tiers(month, year)
+    product.discount_from_annual()
+    product.stripe_synced_at = timezone.now()
+    return replaced

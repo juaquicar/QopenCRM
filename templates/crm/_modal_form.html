@@ -9,6 +9,14 @@
       <div class="row"><button type="button" class="btn ghost sm" data-ai-fill="{% url 'ai_extract' ai_kind %}">Rellenar desde el texto</button><button type="button" class="btn ghost sm" data-ai-web="{% url 'ai_lookup' ai_kind %}">Buscar en internet</button></div>
       <span class="muted small" id="ai-status">{% if ai_kind == "company" %}Para buscar en internet basta con el nombre o la web.{% else %}Para buscar en internet escribe nombre y apellidos o empresa: solo trae datos profesionales publicados.{% endif %} Al proveedor de IA solo se le envía eso y el texto pegado. Revisa los datos antes de guardar.</span></div></details>{% endif %}
     {% if form.non_field_errors %}<div class="alert" style="margin-bottom:12px">{{ form.non_field_errors }}</div>{% endif %}
+    {% if form.stripe_plan %}<div class="card" style="margin-bottom:14px">
+      <h3 style="margin-bottom:6px">Esto se va a publicar en Stripe</h3>
+      <p class="muted small" style="margin-bottom:8px">Se crean precios nuevos, pasan a ser los que se ofrecen en las altas y los actuales se archivan. Las suscripciones ya contratadas siguen con su precio.</p>
+      <table><thead><tr><th>Concepto</th><th class="r">Ahora</th><th class="r">Nuevo</th></tr></thead><tbody>
+      {% for price in form.stripe_plan.prices %}{% for row in price.rows %}<tr><td>{{ row.label }}</td><td class="r num muted">{{ row.old|eur }}</td><td class="r num"><b>{{ row.new|eur }}</b></td></tr>{% endfor %}{% endfor %}
+      </tbody></table>
+      <input type="hidden" name="raise_confirm" value="{{ form.stripe_plan.token }}:{{ form.stripe_nonce }}">
+    </div>{% endif %}
     <div class="form-grid {% if wide %}two{% endif %}">
       {% for field in form %}
         {% if field.is_hidden %}{{ field }}
@@ -33,6 +41,6 @@
     {% if delete_url %}<button type="button" class="btn danger sm left" hx-post="{{ delete_url }}" hx-confirm="¿Borrar definitivamente?" hx-swap="none">Borrar</button>{% endif %}
     {% if erase_url %}<button type="button" class="btn danger sm" hx-post="{{ erase_url }}" hx-confirm="Se borrarán sus datos personales y quedará constancia en el registro. No se puede deshacer. ¿Suprimir?" hx-swap="none" title="Derecho de supresión (RGPD)">Suprimir datos (RGPD)</button>{% endif %}
     <button type="button" class="btn ghost" data-close>Cancelar</button>
-    {% if not no_submit %}<button class="btn">{{ submit|default:"Guardar" }}</button>{% endif %}
+    {% if not no_submit %}<button class="btn">{% if form.stripe_plan %}Confirmar y publicar en Stripe{% else %}{{ submit|default:"Guardar" }}{% endif %}</button>{% endif %}
   </footer>
 </form>
