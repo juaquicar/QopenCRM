@@ -79,4 +79,4 @@ Tipos habituales: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`.
 
 ## Licencia
 
-Al contribuir aceptas que tu aportación se publique bajo la [licencia AGPL-3.0-or-later](LICENSE) del proyecto y concedes además a Juanma Quijada una licencia perpetua, mundial, no exclusiva, gratuita e irrevocable para usarla, modificarla, sublicenciarla y distribuirla bajo cualquier otra licencia, libre o comercial. Conservas el copyright de tu aportación.
+Al contribuir aceptas que tu aportación se publique bajo la [licencia AGPL-3.0-or-later](LICENSE) del proyecto y concedes además a Juanma Quijada una licencia perpetua, mundial, no exclusiva, gratuita e irrevocable para usarla, modificarla, sublicenciarla y distribuirla bajo cualquier otra licencia, libre o comercial. Esto le permite seguir ofreciendo QopenCRM con doble licencia (AGPL para todos y licencia comercial para quien la necesite) sin tener que pedir permiso a cada colaborador. Conservas el copyright de tu aportación.

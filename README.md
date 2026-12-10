@@ -161,4 +161,9 @@ uv run python manage.py test apps
 
 ## Licencia
 
-[GNU AGPL-3.0-or-later](LICENSE). Úsalo, modifícalo y despliégalo donde quieras, también con fines comerciales. Si distribuyes una versión modificada, o la ofreces a otros como servicio en red, tienes que publicar su código fuente bajo la misma licencia.
+QopenCRM tiene **doble licencia**:
+
+* **Código abierto: [GNU AGPL-3.0-or-later](LICENSE), gratis.** Úsalo, modifícalo y despliégalo donde quieras, también con fines comerciales y para gestionar tu propia empresa. Si distribuyes una versión modificada, o la ofreces a otros como servicio en red, tienes que publicar su código fuente completo bajo la misma licencia.
+* **Licencia comercial, bajo pedido.** Si quieres integrar QopenCRM en un producto propietario u ofrecerlo como servicio cerrado sin publicar tu código, puedes contratar una licencia comercial con el titular de los derechos, Juan Manuel Quijada. Contacta a través de [GitHub](https://github.com/juaquicar).
+
+La AGPL es una elección deliberada: impide que alguien convierta QopenCRM en un SaaS cerrado sin devolver nada y mantiene abiertas todas las mejoras. La licencia comercial cubre a quien no pueda trabajar con la AGPL.
