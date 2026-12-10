@@ -8,7 +8,7 @@
 Pipeline, presupuestos en PDF, suscripciones y un servidor MCP para que tu asistente de IA trabaje el CRM contigo.
 
 [![CI](https://github.com/juaquicar/QopenCRM/actions/workflows/ci.yml/badge.svg)](https://github.com/juaquicar/QopenCRM/actions/workflows/ci.yml)
-[![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-4f46e5.svg)](LICENSE)
+[![Licencia: AGPL-3.0](https://img.shields.io/badge/licencia-AGPL--3.0-4f46e5.svg)](LICENSE)
 [![Python 3.14](https://img.shields.io/badge/python-3.14-3776ab.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![Django 6.1](https://img.shields.io/badge/django-6.1-0c4b33.svg?logo=django&logoColor=white)](https://www.djangoproject.com/)
 [![PostgreSQL 18](https://img.shields.io/badge/postgresql-18-336791.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
@@ -161,4 +161,4 @@ uv run python manage.py test apps
 
 ## Licencia
 
-[MIT](LICENSE). Úsalo, modifícalo y despliégalo donde quieras, también con fines comerciales.
+[GNU AGPL-3.0-or-later](LICENSE). Úsalo, modifícalo y despliégalo donde quieras, también con fines comerciales. Si distribuyes una versión modificada, o la ofreces a otros como servicio en red, tienes que publicar su código fuente bajo la misma licencia.

@@ -3,7 +3,7 @@ name = "qopencrm"
 version = "0.1.0"
 description = "CRM comercial de código abierto con IA: pipeline, presupuestos en PDF, suscripciones, API REST y servidor MCP."
 readme = "README.md"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Juanma Quijada" }]
 keywords = ["crm", "sales", "ai", "mcp", "django", "htmx", "self-hosted", "open-source"]

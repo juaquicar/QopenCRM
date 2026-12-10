@@ -79,4 +79,4 @@ Tipos habituales: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`.
 
 ## Licencia
 
-Al contribuir aceptas que tu aportación se publique bajo la [licencia MIT](LICENSE) del proyecto.
+Al contribuir aceptas que tu aportación se publique bajo la [licencia AGPL-3.0-or-later](LICENSE) del proyecto y concedes además a Juanma Quijada una licencia perpetua, mundial, no exclusiva, gratuita e irrevocable para usarla, modificarla, sublicenciarla y distribuirla bajo cualquier otra licencia, libre o comercial. Conservas el copyright de tu aportación.
